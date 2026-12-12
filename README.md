@@ -8,27 +8,29 @@ This is a personal reference implementation of an architecture pattern I have wo
 
 - REST ingestion of inventory events (receipts, shipments, adjustments) per tenant
 - Rolling-window demand forecasting per region and SKU
-- Bottleneck detection: days-of-cover below a configurable threshold
-- Redis read-through cache for hot forecast queries; PostgreSQL for event storage
-- Asynchronous processing with Spring `@Async` executors
+- Bottleneck detection: days of cover below a configurable threshold
+- Redis cache for hot bottleneck queries, evicted on new events; PostgreSQL for event storage
+- Composite index on `(tenantId, region, sku, occurredAt)` for fast windowed reads
 
 ## Tech stack
 
 Java 17 · Spring Boot 3 · Spring Data JPA · PostgreSQL · Redis · JUnit 5 · Docker · GitHub Actions
 
-## Architecture
+## Project layout
 
 ```
-client ──► InventoryController ──► InventoryService ──► PostgreSQL (events)
-                 │                                          │
-                 └──► ForecastController ──► BottleneckForecaster ◄── Redis cache
+src/main/java/dev/chinaza/supplysync
+├── api/InventoryController.java        REST endpoints
+├── domain/InventoryEvent.java          JPA entity
+├── domain/InventoryEventRepository.java
+└── forecast/BottleneckForecaster.java  days-of-cover logic
 ```
 
 ## Running locally
 
 ```bash
-docker compose up -d          # starts PostgreSQL and Redis
-./mvnw spring-boot:run
+docker compose up -d      # PostgreSQL + Redis
+mvn spring-boot:run
 ```
 
 ## API
@@ -36,7 +38,7 @@ docker compose up -d          # starts PostgreSQL and Redis
 | Method | Path | Description |
 |---|---|---|
 | POST | `/api/v1/tenants/{tenantId}/events` | Ingest an inventory event |
-| GET | `/api/v1/tenants/{tenantId}/bottlenecks?region=ON` | Regions/SKUs at risk |
+| GET | `/api/v1/tenants/{tenantId}/bottlenecks?region=ON` | SKUs at risk in a region, most urgent first |
 
 Example event:
 
@@ -44,12 +46,12 @@ Example event:
 { "sku": "SKU-1042", "region": "ON", "type": "SHIPMENT", "quantity": 120, "occurredAt": "2025-03-04T10:15:00Z" }
 ```
 
-## Performance notes
+## How the forecast works
 
-A composite index on `(tenant_id, region, sku, occurred_at)` plus a 60-second Redis TTL on forecast results keeps P95 latency low under load; see `docs/` for the k6 script outline.
+For each SKU: stock on hand is the signed sum of all events, daily demand is shipments in the last 28 days divided by 28, and days of cover is on hand divided by daily demand. SKUs below 7 days of cover (configurable in `application.yml`) are returned.
 
 ## Tests
 
 ```bash
-./mvnw test
+mvn test
 ```
